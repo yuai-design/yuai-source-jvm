@@ -1,0 +1,8 @@
+build/
+.gradle/
+jni-bridge/target/
+jni-bridge/Cargo.lock
+codegen/target/
+codegen/Cargo.lock
+.DS_Store
+*.class

@@ -1,0 +1,15 @@
+[package]
+name = "yuai-jni"
+version = "0.1.0"
+edition = "2021"
+description = "JNI bridge exposing the Rust Yuai bytecode VM to Java, Kotlin, and Android (yuai-source-jvm)"
+license = "MIT"
+
+[lib]
+name = "yuai_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+yuai = { path = "../../yuai" }
+jni = "0.21"
+serde_json = "1"
