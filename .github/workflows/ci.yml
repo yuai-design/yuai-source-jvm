@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout yuai-source-jvm
+        uses: actions/checkout@v4
+        with:
+          path: yuai-source-jvm
+
+      - name: Checkout yuai
+        uses: actions/checkout@v4
+        with:
+          repository: yuai-design/yuai
+          path: yuai
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build jni-bridge
+        run: cargo build --release --manifest-path yuai-source-jvm/jni-bridge/Cargo.toml
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Run smoke tests
+        working-directory: yuai-source-jvm
+        run: gradle test --info -Djava.library.path="${{ github.workspace }}/yuai-source-jvm/jni-bridge/target/release"
