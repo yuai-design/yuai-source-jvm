@@ -1,6 +1,8 @@
 package design.yuai.source;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,6 +57,24 @@ public final class YuaiHost implements AutoCloseable {
             throw new IllegalArgumentException("Failed to compile Yuai source");
         }
         return bytes;
+    }
+
+    public static byte[] signSnapshot(byte[] snapshotBytes, byte[] secretBytes) {
+        NativeBridge.ensureLoaded();
+        byte[] signed = NativeBridge.snapshotSign(snapshotBytes, secretBytes);
+        if (signed == null) {
+            throw new IllegalStateException("Failed to sign Yuai VM snapshot");
+        }
+        return signed;
+    }
+
+    public static byte[] verifySnapshot(byte[] signedBytes, byte[] secretBytes) {
+        NativeBridge.ensureLoaded();
+        byte[] verified = NativeBridge.snapshotVerify(signedBytes, secretBytes);
+        if (verified == null) {
+            throw new IllegalStateException("Yuai VM snapshot signature verification failed");
+        }
+        return verified;
     }
 
     public TreeSnapshot getSnapshot() {
@@ -137,6 +157,150 @@ public final class YuaiHost implements AutoCloseable {
     public synchronized String statsJson() {
         ensureOpen();
         return NativeBridge.vmStatsJson(handle);
+    }
+
+    /**
+     * `yuai-wire/v1` Server -> Client VM handoff envelope (defaults to mode `"hydrate"`).
+     */
+    public synchronized HandoffEnvelope handoff(byte[] secret, String bundleUrl, String bridgeUrl) {
+        return handoff(secret, bundleUrl, bridgeUrl, "hydrate");
+    }
+
+    /**
+     * `yuai-wire/v1` Server -> Client VM handoff envelope.
+     * Snapshots the live VM, signs with `snapshotSign`, base64-encodes, and returns {@link HandoffEnvelope}.
+     */
+    public synchronized HandoffEnvelope handoff(
+            byte[] secret,
+            String bundleUrl,
+            String bridgeUrl,
+            String mode
+    ) {
+        byte[] raw = saveSnapshot();
+        byte[] signed = signSnapshot(raw, secret);
+        String b64 = Base64.getEncoder().encodeToString(signed);
+        return new HandoffEnvelope(bundleUrl, b64, bridgeUrl, mode);
+    }
+
+    /**
+     * `yuai-wire/v1` Source Bridge batch handler (`POST <bridge_url>`).
+     * Accepts a {@link List} of request maps, a {@link Map} with a `"requests"` key, or a JSON {@link String}.
+     * Returns a map `{ "responses": [...] }`.
+     */
+    public Map<String, Object> handleBridgeBatch(Object requestsOrEnvelope) {
+        return handleBridgeBatch(this.sources, requestsOrEnvelope);
+    }
+
+    /**
+     * `yuai-wire/v1` Source Bridge JSON handler (`POST <bridge_url>`).
+     */
+    public String handleBridgeBatchJson(String requestJson) {
+        return YuaiJson.stringify(handleBridgeBatch(this.sources, requestJson));
+    }
+
+    /**
+     * Stateless `yuai-wire/v1` Source Bridge batch handler against registered {@link SourceBinding}s.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> handleBridgeBatch(
+            Map<String, SourceBinding> sources,
+            Object requestsOrEnvelope
+    ) {
+        Object parsed = requestsOrEnvelope instanceof String s
+                ? YuaiJson.parse(s)
+                : requestsOrEnvelope;
+
+        List<?> requests;
+        if (parsed instanceof List<?> list) {
+            requests = list;
+        } else if (parsed instanceof Map<?, ?> map && map.get("requests") instanceof List<?> list) {
+            requests = list;
+        } else {
+            requests = Collections.emptyList();
+        }
+
+        List<Map<String, Object>> responses = new ArrayList<>();
+        for (Object item : requests) {
+            if (!(item instanceof Map<?, ?> req)) continue;
+            String op = req.get("op") != null ? String.valueOf(req.get("op")) : "";
+
+            if ("subscribe".equals(op) || "refresh".equals(op)) {
+                String demandId = req.get("demand_id") != null ? String.valueOf(req.get("demand_id")) : "";
+                String source = req.get("source") != null ? String.valueOf(req.get("source")) : "";
+                String query = req.get("query") != null ? String.valueOf(req.get("query")) : "";
+                Map<String, Object> args = req.get("args") instanceof Map<?, ?> am
+                        ? (Map<String, Object>) am
+                        : Collections.emptyMap();
+
+                SourceBinding binding = sources != null ? sources.get(source) : null;
+                SourceBinding.Handler fn = null;
+                if (binding != null) {
+                    fn = binding.getQueries().get(query);
+                    if (fn == null) {
+                        fn = binding.getStreams().get(query);
+                    }
+                }
+
+                boolean ok;
+                Object val;
+                if (fn == null) {
+                    ok = false;
+                    val = "Unbound query " + source + "." + query;
+                } else {
+                    try {
+                        val = fn.handle(args);
+                        ok = true;
+                    } catch (Exception ex) {
+                        ok = false;
+                        val = ex.getMessage() != null ? ex.getMessage() : ex.toString();
+                    }
+                }
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("type", "data_result");
+                resp.put("demand_id", demandId);
+                resp.put("ok", ok);
+                resp.put("value", val);
+                responses.add(resp);
+            } else if ("command".equals(op)) {
+                long cmdId = req.get("command_id") instanceof Number n ? n.longValue() : 0L;
+                String source = req.get("source") != null ? String.valueOf(req.get("source")) : "";
+                String command = req.get("command") != null ? String.valueOf(req.get("command")) : "";
+                Map<String, Object> args = req.get("args") instanceof Map<?, ?> am
+                        ? (Map<String, Object>) am
+                        : Collections.emptyMap();
+
+                SourceBinding binding = sources != null ? sources.get(source) : null;
+                SourceBinding.Handler fn = binding != null ? binding.getCommands().get(command) : null;
+
+                boolean ok;
+                Object val;
+                if (fn == null) {
+                    ok = false;
+                    val = "Unbound command " + source + "." + command;
+                } else {
+                    try {
+                        val = fn.handle(args);
+                        ok = true;
+                    } catch (Exception ex) {
+                        ok = false;
+                        val = ex.getMessage() != null ? ex.getMessage() : ex.toString();
+                    }
+                }
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("type", "command_result");
+                resp.put("command_id", cmdId);
+                resp.put("ok", ok);
+                resp.put("value", val);
+                responses.add(resp);
+            }
+            // `unsubscribe` produces no wire response.
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("responses", responses);
+        return out;
     }
 
     private void dispatchRaw(String inputJson) {

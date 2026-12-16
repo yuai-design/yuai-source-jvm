@@ -23,3 +23,10 @@ fun YuaiHost.triggerShortcut(spec: String): Boolean {
     sendHostEvent(listener.listenerId, null)
     return true
 }
+
+fun YuaiHost.handoffEnvelope(
+    secret: ByteArray,
+    bundleUrl: String,
+    bridgeUrl: String,
+    mode: String = "hydrate",
+): HandoffEnvelope = handoff(secret, bundleUrl, bridgeUrl, mode)
