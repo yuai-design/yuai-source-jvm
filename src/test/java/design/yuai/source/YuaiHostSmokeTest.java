@@ -29,6 +29,7 @@ class YuaiHostSmokeTest {
     @Test
     void endToEndHostSigningHandoffAndBridgeBatch() {
         String src = """
+                use generic.*
                 source Greeter {
                   query greeting(name: String) : String
                   command rename(next: String) : Result(String, String) invalidates [greeting]
